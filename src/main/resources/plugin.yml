@@ -9,6 +9,7 @@ description: Экономика на основе золота
 commands:
   money:
     description: Показывает ваш баланс
+    permission: sveconomy.money
     usage: /money
     aliases:
       - balance
