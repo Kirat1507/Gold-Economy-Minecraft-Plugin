@@ -2,22 +2,31 @@ package org.kirat.sveconomy;
 
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
+import org.bukkit.Tag;
+import org.bukkit.block.ShulkerBox;
 import org.bukkit.boss.BarColor;
 import org.bukkit.boss.BarStyle;
 import org.bukkit.boss.BossBar;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.BlockStateMeta;
+import org.bukkit.inventory.meta.BundleMeta;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 public class EconomyManager {
 
+    private static final int MAX_CONTAINER_DEPTH = 8;
+
     private final JavaPlugin plugin;
 
     private final Map<UUID, BossBar> bossBars = new HashMap<>();
+    private final Set<UUID> pendingUpdates = new HashSet<>();
 
     public EconomyManager(JavaPlugin plugin) {
         this.plugin = plugin;
@@ -28,35 +37,53 @@ public class EconomyManager {
     }
 
     public long calculateBalance(Player player) {
-
         long balance = 0;
 
         for (ItemStack item : player.getInventory().getContents()) {
+            balance += calculateItemBalance(item, 0);
+        }
 
-            if (item == null || item.getType() == Material.AIR) {
-                continue;
+        balance += calculateItemBalance(player.getItemOnCursor(), 0);
+        return balance;
+    }
+
+    private long calculateItemBalance(ItemStack item, int depth) {
+        if (item == null || item.getType() == Material.AIR || depth > MAX_CONTAINER_DEPTH) {
+            return 0;
+        }
+
+        Material type = item.getType();
+        long unitValue = switch (type) {
+            case GOLD_NUGGET -> 1;
+            case GOLD_INGOT -> 9;
+            case GOLD_BLOCK -> 81;
+            default -> 0;
+        };
+
+        if (unitValue > 0) {
+            return item.hasItemMeta() ? 0 : unitValue * item.getAmount();
+        }
+
+        if (!item.hasItemMeta()) {
+            return 0;
+        }
+
+        long nested = 0;
+        if (Tag.SHULKER_BOXES.isTagged(type)
+                && item.getItemMeta() instanceof BlockStateMeta blockStateMeta
+                && blockStateMeta.getBlockState() instanceof ShulkerBox shulkerBox) {
+            for (ItemStack inner : shulkerBox.getInventory().getContents()) {
+                nested += calculateItemBalance(inner, depth + 1);
             }
-
-            switch (item.getType()) {
-
-                case GOLD_NUGGET -> {
-                    balance += item.getAmount();
-                }
-
-                case GOLD_INGOT -> {
-                    balance += (long) item.getAmount() * 9;
-                }
-
-                case GOLD_BLOCK -> {
-                    balance += (long) item.getAmount() * 81;
-                }
-
-                default -> {
-                }
+        } else if (Tag.ITEMS_BUNDLES.isTagged(type)
+                && item.getItemMeta() instanceof BundleMeta bundleMeta
+                && bundleMeta.hasItems()) {
+            for (ItemStack inner : bundleMeta.getItems()) {
+                nested += calculateItemBalance(inner, depth + 1);
             }
         }
 
-        return balance;
+        return nested * item.getAmount();
     }
 
     public void createBossBar(Player player) {
@@ -79,6 +106,9 @@ public class EconomyManager {
     }
 
     public void updateBossBar(Player player) {
+        if (!player.isOnline()) {
+            return;
+        }
 
         BossBar bossBar = bossBars.get(player.getUniqueId());
 
@@ -99,9 +129,26 @@ public class EconomyManager {
         updateBossBar(player);
     }
 
-    public void removeBossBar(Player player) {
+    public void scheduleRefresh(Player player) {
+        UUID uuid = player.getUniqueId();
+        if (!pendingUpdates.add(uuid)) {
+            return;
+        }
 
-        BossBar bossBar = bossBars.remove(player.getUniqueId());
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            pendingUpdates.remove(uuid);
+            Player online = Bukkit.getPlayer(uuid);
+            if (online != null && online.isOnline()) {
+                updateBossBar(online);
+            }
+        });
+    }
+
+    public void removeBossBar(Player player) {
+        UUID uuid = player.getUniqueId();
+        pendingUpdates.remove(uuid);
+
+        BossBar bossBar = bossBars.remove(uuid);
 
         if (bossBar != null) {
             bossBar.removeAll();
@@ -109,6 +156,7 @@ public class EconomyManager {
     }
 
     public void removeAllBossBars() {
+        pendingUpdates.clear();
 
         for (BossBar bossBar : bossBars.values()) {
             bossBar.removeAll();

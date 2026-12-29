@@ -17,6 +17,10 @@ public final class SVEconomy extends JavaPlugin {
                 this
         );
 
+        for (Player player : getServer().getOnlinePlayers()) {
+            economyManager.createBossBar(player);
+        }
+
         if (getCommand("money") != null) {
             getCommand("money").setExecutor((sender, command, label, args) -> {
 
